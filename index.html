@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gender Scan</title>
+<style>
+:root{--yellow:#ffd600;--gray:#8e8e93;--dot:22px}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#000;color:#fff;font-family:-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden}
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);background:#111}
+#top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 10px;text-align:center;font-weight:600;font-size:17px;text-shadow:0 1px 4px #000;z-index:3}
+#stage{position:fixed;inset:0;z-index:2;pointer-events:none}
+#line{position:absolute;left:34%;top:8%;width:3px;height:0;margin-left:-1.5px;background:#fff;transition:height 1.2s ease;box-shadow:0 0 6px rgba(0,0,0,.5)}
+.row{position:absolute;left:0;width:100%;height:0;opacity:0;transition:opacity .4s}
+.row.show{opacity:1}
+.dot{position:absolute;left:34%;width:var(--dot);height:var(--dot);margin:calc(var(--dot) / -2) 0 0 calc(var(--dot) / -2);border-radius:50%;background:var(--gray);border:3px solid #fff;transition:background .3s,transform .3s}
+.row.done .dot{background:var(--yellow);transform:scale(1.15)}
+.lbl,.val{position:absolute;top:0;transform:translateY(-50%);font-size:15px;font-weight:500;white-space:nowrap;text-shadow:0 1px 4px #000,0 0 8px #000}
+.lbl{right:calc(66% + 20px)}
+.val{left:calc(34% + 22px);opacity:0;transition:opacity .4s;font-weight:700}
+.row.done .val{opacity:1}
+#bar{position:fixed;left:0;right:0;bottom:0;z-index:4;padding:16px 16px calc(env(safe-area-inset-bottom,0px) + 18px);display:flex;gap:10px;justify-content:center;background:linear-gradient(transparent,rgba(0,0,0,.75))}
+button{font:600 16px inherit;font-family:inherit;color:#000;background:var(--yellow);border:0;border-radius:999px;padding:14px 34px;min-width:150px;cursor:pointer}
+button.alt{background:rgba(255,255,255,.18);color:#fff}
+button:disabled{opacity:.5}
+#msg{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 86px);text-align:center;z-index:4;font-size:14px;text-shadow:0 1px 4px #000;padding:0 16px}
+</style>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<div id="top">Gender Scan</div>
+<div id="stage"><div id="line"></div></div>
+<div id="msg">Kamerani yoqish uchun “Boshlash” tugmasini bosing</div>
+<div id="bar">
+  <button id="start">Boshlash</button>
+  <button id="reset" class="alt" style="display:none">Qayta</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script>
+/* ===== SOZLAMALAR ===== */
+const NATIONALITY = "O‘zbek";      // millatni yuzdan aniqlab bo‘lmaydi — shu yerda o‘zgartiring
+const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model/";
+const FIELDS = ["Gender","Age","Height","Weight","Job","Nationality","Relation status","First Letter"];
+const UZ = {Gender:"Jins",Age:"Yosh",Height:"Bo‘y","Weight":"Vazn (kg)",Job:"Kasb",Nationality:"Millat","Relation status":"Oilaviy holat","First Letter":"Ismning birinchi harfi"};
+
+const $ = id => document.getElementById(id);
+const cam = $("cam"), stage = $("stage"), line = $("line"), msg = $("msg");
+let rows = [], modelsReady = false, stream = null, busy = false;
+
+/* qatorlarni yaratish (hammasi bir xil rang va hajmda) */
+FIELDS.forEach((f, i) => {
+  const r = document.createElement("div");
+  r.className = "row";
+  r.style.top = (8 + i * (84 / (FIELDS.length - 1))) + "%";
+  r.innerHTML = '<div class="lbl">' + f + '</div><div class="dot"></div><div class="val"></div>';
+  stage.appendChild(r); rows.push(r);
+});
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function rng(seed){ return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+
+async function loadModels(){
+  if (modelsReady) return;
+  await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+  await faceapi.nets.ageGenderNet.loadFromUri(MODEL_URL);
+  modelsReady = true;
+}
+
+async function openCam(){
+  if (stream) return;
+  stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:720},height:{ideal:1280}},audio:false});
+  cam.srcObject = stream;
+  await new Promise(r => cam.onloadedmetadata = r);
+  await cam.play();
+}
+
+/* yuzni ~2.5 soniya kuzatib, o‘rtacha natija olish */
+async function analyse(){
+  const opts = new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:0.5});
+  const ages = [], g = {male:0,female:0}, ratios = [];
+  const t0 = Date.now();
+  while (Date.now() - t0 < 2800){
+    const d = await faceapi.detectSingleFace(cam, opts).withAgeAndGender();
+    if (d){
+      ages.push(d.age); g[d.gender]++;
+      ratios.push(d.detection.box.width / d.detection.box.height);
+    }
+    await sleep(80);
+  }
+  if (ages.length < 4) return null;
+  ages.sort((a,b) => a - b);
+  const mid = ages.slice(Math.floor(ages.length*.2), Math.ceil(ages.length*.8));
+  const age = Math.round(mid.reduce((a,b) => a + b, 0) / mid.length);
+  const male = g.male >= g.female;
+  const ratio = ratios.reduce((a,b) => a + b, 0) / ratios.length;
+  return {age: Math.min(Math.max(age,10),80), male, ratio};
+}
+
+/* yuz natijasiga mos, real diapazondagi qiymatlar */
+function build(a){
+  const r = rng(Math.round(a.age * 7 + a.ratio * 1000) + (a.male ? 11 : 5));
+  const pick = arr => arr[Math.floor(r() * arr.length)];
+  const ageAdj = a.age < 16 ? -12 * (16 - a.age) / 6 : 0;
+  const height = Math.round((a.male ? 164 + r()*24 : 154 + r()*21) + ageAdj);
+  const bmi = (a.male ? 20.5 : 19.5) + r()*4.5 + (a.age > 35 ? 1 : 0);
+  const weight = Math.round(bmi * Math.pow(height/100, 2));
+  let job;
+  if (a.age < 17) job = "O‘quvchi";
+  else if (a.age < 24) job = pick(["Talaba","Talaba","Dasturchi","Sotuvchi","Dizayner"]);
+  else if (a.age < 45) job = pick(a.male
+    ? ["Dasturchi","Muhandis","Haydovchi","Tadbirkor","Shifokor","Quruvchi","O‘qituvchi"]
+    : ["O‘qituvchi","Shifokor","Dizayner","Buxgalter","Hamshira","Tadbirkor","Dasturchi"]);
+  else if (a.age < 62) job = pick(["Tadbirkor","Menejer","Shifokor","O‘qituvchi","Quruvchi","Savdogar"]);
+  else job = "Nafaqada";
+  const rel = a.age < 18 ? "Yolg‘iz" : a.age < 23 ? pick(["Yolg‘iz","Yolg‘iz","Munosabatda"])
+            : a.age < 28 ? pick(["Yolg‘iz","Munosabatda","Uylangan"]) : "Oilali";
+  const letters = a.male ? "ABDEFGHIJKLMNOQRSTUXYZ" : "ADFGHILMNOQRSTUZ";
+  const letter = letters[Math.floor(r() * letters.length)];
+  return [a.male ? "Erkak" : "Ayol", a.age, height + " cm", weight + " kg", job, NATIONALITY, rel, letter];
+}
+
+function resetUI(){
+  rows.forEach(r => { r.classList.remove("show","done"); r.querySelector(".val").textContent = ""; });
+  line.style.height = "0";
+}
+
+async function run(){
+  if (busy) return; busy = true;
+  $("start").disabled = true; $("reset").style.display = "none";
+  resetUI();
+  try{
+    msg.textContent = "Kamera yoqilmoqda…";
+    await openCam();
+    msg.textContent = "Model yuklanmoqda…";
+    await loadModels();
+    msg.textContent = "Yuzingizni kameraga to‘g‘ri tuting…";
+    line.style.height = "84%";
+    rows.forEach(r => r.classList.add("show"));
+    const a = await analyse();
+    if (!a){ msg.textContent = "Yuz topilmadi. Yorug‘roq joyda qayta urinib ko‘ring."; resetUI(); return; }
+    const vals = build(a);
+    msg.textContent = "";
+    for (let i = 0; i < rows.length; i++){
+      await sleep(650);
+      rows[i].querySelector(".val").textContent = vals[i];
+      rows[i].classList.add("done");
+    }
+  }catch(e){
+    msg.textContent = "Xatolik: kameraga ruxsat bering va sahifani https orqali oching.";
+    console.error(e);
+  }finally{
+    busy = false;
+    $("start").style.display = "none";
+    $("reset").style.display = ""; $("start").disabled = false;
+    if (!msg.textContent) msg.textContent = "";
+  }
+}
+
+$("start").onclick = run;
+$("reset").onclick = run;
+</script>
+</body>
+</html>
